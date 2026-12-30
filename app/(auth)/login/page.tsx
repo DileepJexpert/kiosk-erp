@@ -62,7 +62,7 @@ export default function LoginPage() {
       if (result?.error) {
         setError("Invalid OTP. Please try again.");
       } else {
-        router.push("/dashboard");
+        router.push("/");
         router.refresh();
       }
     } catch {

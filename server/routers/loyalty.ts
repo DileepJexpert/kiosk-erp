@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createTRPCRouter, operatorProcedure, publicProcedure } from "../trpc";
 import {
-  calculateLoyaltyStampProgression,
+  creditCustomerLoyalty,
   generateWhatsAppPassbookMessage,
 } from "../services/loyalty.service";
 
@@ -39,39 +39,17 @@ export const loyaltyRouter = createTRPCRouter({
     }),
 
   recordStamp: operatorProcedure
-    .input(z.object({ phone: z.string(), name: z.string().optional() }))
+    .input(z.object({ phone: z.string(), name: z.string().optional(), billAmount: z.number().optional() }))
     .mutation(async ({ ctx, input }) => {
-      let customer = await ctx.db.customer.findUnique({
-        where: { phone: input.phone },
+      const result = await creditCustomerLoyalty(ctx.db, {
+        phone: input.phone,
+        name: input.name,
+        billAmount: input.billAmount,
       });
 
-      if (!customer) {
-        customer = await ctx.db.customer.create({
-          data: {
-            phone: input.phone,
-            name: input.name,
-            totalVisits: 1,
-            stampsCount: 1,
-            freeChaisAvailable: 0,
-          },
-        });
-      } else {
-        const { newStamps, extraReward } = calculateLoyaltyStampProgression(customer.stampsCount, 5);
-
-        customer = await ctx.db.customer.update({
-          where: { id: customer.id },
-          data: {
-            totalVisits: customer.totalVisits + 1,
-            stampsCount: newStamps,
-            freeChaisAvailable: customer.freeChaisAvailable + extraReward,
-            lastVisitAt: new Date(),
-          },
-        });
-      }
-
       return {
-        customer,
-        justEarnedReward: customer.freeChaisAvailable > 0,
+        customer: result.customer,
+        justEarnedReward: result.freeChaisAvailable > 0,
       };
     }),
 

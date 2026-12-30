@@ -100,6 +100,25 @@ Reply ONLY as JSON (no markdown, no backticks):
 }`;
 }
 
+function detectImageMediaType(rawBase64: string): {
+  mediaType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+  cleanBase64: string;
+} {
+  let cleanBase64 = rawBase64.trim();
+  const dataUriMatch = cleanBase64.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/i);
+  if (dataUriMatch) {
+    return {
+      mediaType: dataUriMatch[1].toLowerCase() as "image/jpeg" | "image/png" | "image/webp" | "image/gif",
+      cleanBase64: dataUriMatch[2],
+    };
+  }
+
+  if (cleanBase64.startsWith("iVBORw0KGgo")) return { mediaType: "image/png", cleanBase64 };
+  if (cleanBase64.startsWith("UklGR")) return { mediaType: "image/webp", cleanBase64 };
+  if (cleanBase64.startsWith("R0lGOD")) return { mediaType: "image/gif", cleanBase64 };
+  return { mediaType: "image/jpeg", cleanBase64 };
+}
+
 /**
  * Call Claude Vision API to extract bill data from an image
  */
@@ -111,6 +130,8 @@ async function callClaudeVision(
   if (!apiKey) {
     throw new Error("ANTHROPIC_API_KEY not configured");
   }
+
+  const { mediaType, cleanBase64 } = detectImageMediaType(imageBase64);
 
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -130,8 +151,8 @@ async function callClaudeVision(
               type: "image",
               source: {
                 type: "base64",
-                media_type: "image/jpeg",
-                data: imageBase64,
+                media_type: mediaType,
+                data: cleanBase64,
               },
             },
             {

@@ -27,7 +27,7 @@ import { Banknote, CheckCircle, AlertTriangle, TrendingDown } from "lucide-react
 import { toast } from "sonner";
 
 export default function CashCollectionPage() {
-  const [kioskId, setKioskId] = useState<string>("");
+  const [kioskId, setKioskId] = useState<string>("ALL");
   const today = getToday();
   const sevenDaysAgo = new Date(today);
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
@@ -38,7 +38,7 @@ export default function CashCollectionPage() {
   const kiosks = trpc.kiosk.list.useQuery();
 
   const collections = trpc.cashCollection.list.useQuery({
-    kioskId: kioskId || undefined,
+    kioskId: kioskId === "ALL" ? undefined : kioskId,
     startDate: new Date(startDate),
     endDate: new Date(endDate),
   });
@@ -107,7 +107,7 @@ export default function CashCollectionPage() {
         <Select value={kioskId} onValueChange={setKioskId}>
           <SelectTrigger className="w-48"><SelectValue placeholder="All kiosks" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="">All Kiosks</SelectItem>
+            <SelectItem value="ALL">All Kiosks</SelectItem>
             {kiosks.data?.map((k) => (
               <SelectItem key={k.id} value={k.id}>{k.name}</SelectItem>
             ))}

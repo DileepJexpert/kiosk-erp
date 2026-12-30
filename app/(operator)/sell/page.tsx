@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { trpc } from "@/lib/trpc-client";
 import { formatRupee } from "@/lib/utils";
+import { applyDynamicDiscountPercent } from "@/lib/pricing";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -28,7 +29,6 @@ import {
   Plus,
   ShoppingCart,
   Trash2,
-  User,
   Volume2,
   VolumeX,
   Wifi,
@@ -40,12 +40,8 @@ import {
   PauseCircle,
   PlayCircle,
   Search,
-  Sparkles,
   SlidersHorizontal,
-  Check,
   UtensilsCrossed,
-  Receipt,
-  Keyboard,
 } from "lucide-react";
 import { toast } from "sonner";
 import { soundbox } from "@/lib/soundbox";
@@ -55,7 +51,6 @@ import {
   printThermalRaw,
   generateKOTPrintText,
   generateReceiptPrintText,
-  ThermalItem,
 } from "@/lib/printer-thermal";
 import QRCode from "qrcode";
 
@@ -92,7 +87,6 @@ export default function SellPage() {
   const [upiAmount, setUpiAmount] = useState("");
   const [orderChannel, setOrderChannel] = useState<"WALK_IN" | "SWIGGY" | "ZOMATO" | "PHONE">("WALK_IN");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [showCustomer, setShowCustomer] = useState(false);
 
   // Search & Keyboard
   const [searchQuery, setSearchQuery] = useState("");
@@ -137,9 +131,14 @@ export default function SellPage() {
   );
 
   const activeRules = trpc.dynamicPricing.getActiveRules.useQuery(
-    { kioskId: kioskId },
-    { enabled: !!kioskId }
+    { kioskId },
+    { enabled: !!kioskId, refetchInterval: 60000 }
   );
+
+  const activeRule =
+    orderChannel === "WALK_IN" || orderChannel === "PHONE"
+      ? activeRules.data?.[0] || null
+      : null;
 
   const customerLookup = trpc.customer.findByPhone.useQuery(
     { phone: customerPhone },
@@ -151,10 +150,7 @@ export default function SellPage() {
     { enabled: customerPhone.length === 10 }
   );
 
-  const recordStamp = trpc.loyalty.recordStamp.useMutation();
   const redeemReward = trpc.loyalty.redeemReward.useMutation();
-  const createCustomer = trpc.customer.create.useMutation();
-  const addPoints = trpc.customer.addPoints.useMutation();
 
   // Load held bills and preferences from localStorage
   useEffect(() => {
@@ -170,54 +166,86 @@ export default function SellPage() {
     } catch {}
   }, [kioskId]);
 
-  const saveHeldBills = (updated: HeldBill[]) => {
-    setHeldBills(updated);
-    try {
-      localStorage.setItem(`kiosk_held_bills_${kioskId || "default"}`, JSON.stringify(updated));
-    } catch {}
-  };
+  const saveHeldBills = useCallback(
+    (updated: HeldBill[]) => {
+      setHeldBills(updated);
+      try {
+        localStorage.setItem(`kiosk_held_bills_${kioskId || "default"}`, JSON.stringify(updated));
+      } catch {}
+    },
+    [kioskId]
+  );
+
+  const printKOTSlip = useCallback(
+    (billData: any) => {
+      const rawKOT = generateKOTPrintText({
+        kioskName: billData.kioskName || "Kiosk Counter",
+        tokenNumber: String(billData.billNumber).padStart(4, "0"),
+        billNumber: billData.billNumber,
+        time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+        orderType: billData.orderType || "DINE_IN",
+        operatorName: profile.data?.name,
+        items: billData.items,
+      });
+      printThermalRaw(rawKOT, `KOT-${billData.billNumber}`);
+    },
+    [profile.data?.name]
+  );
+
+  const printCustomerReceiptSlip = useCallback(
+    (billData: any) => {
+      const rawReceipt = generateReceiptPrintText({
+        kioskName: billData.kioskName || "Kiosk Counter",
+        location: billData.location,
+        gstin: billData.gstin,
+        fssai: billData.fssai,
+        billNumber: billData.billNumber,
+        tokenNumber: String(billData.billNumber).padStart(4, "0"),
+        date: new Date().toLocaleDateString("en-IN"),
+        time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+        orderType: billData.orderType || "DINE_IN",
+        paymentMode: billData.paymentMode,
+        operatorName: profile.data?.name,
+        customerPhone: billData.customerPhone,
+        items: billData.items,
+        subtotal: billData.subtotal || billData.total,
+        cgst: billData.cgstAmount || 0,
+        sgst: billData.sgstAmount || 0,
+        discountAmount: billData.discountAmount || 0,
+        total: billData.total,
+        tenderAmount: billData.tenderAmount,
+        changeReturned: billData.changeReturned,
+      });
+      printThermalRaw(rawReceipt, `Receipt-${billData.billNumber}`);
+    },
+    [profile.data?.name]
+  );
 
   const createBill = trpc.billing.create.useMutation({
-    onSuccess: async (bill) => {
-      // Soundbox alert
-      if (paymentMode === "UPI" || paymentMode === "MIXED") {
+    onSuccess: (bill: any) => {
+      if (bill.paymentMode === "UPI" || bill.paymentMode === "MIXED") {
         soundbox.announcePayment(bill.total);
-      }
-
-      // Record loyalty stamps
-      if (customerPhone.length === 10) {
-        try {
-          await recordStamp.mutateAsync({ phone: customerPhone });
-        } catch {}
       }
 
       const billRecord = {
         ...bill,
-        customerPhone,
+        customerPhone: bill.customerPhone || customerPhone,
         kioskName: profile.data?.assignedKiosk?.name || "Kiosk Counter",
         location: profile.data?.assignedKiosk?.location,
         gstin: profile.data?.assignedKiosk?.gstin,
         fssai: profile.data?.assignedKiosk?.fssaiNumber,
-        items: cart.map((c) => ({
-          name: c.name,
-          quantity: c.quantity,
-          unitPrice: c.unitPrice,
-          lineTotal:
-            c.quantity *
-            (c.unitPrice + (c.modifiers?.reduce((s, m) => s + m.price, 0) || 0)),
-          modifiers: c.modifiers,
-          notes: c.notes,
+        items: (bill.items || []).map((bi: any) => ({
+          name: bi.item?.name || "Item",
+          quantity: bi.quantity,
+          unitPrice: bi.unitPrice,
+          lineTotal: bi.lineTotal,
+          modifiers: bi.modifiers || undefined,
+          notes: bi.notes || undefined,
         })),
-        tenderAmount: parseFloat(tenderReceived) || undefined,
-        changeReturned:
-          parseFloat(tenderReceived) > bill.total
-            ? parseFloat(tenderReceived) - bill.total
-            : undefined,
       };
 
       setLastCreatedBill(billRecord);
 
-      // Auto-print thermal slips
       if (autoPrintKOT) {
         printKOTSlip(billRecord);
       }
@@ -231,13 +259,43 @@ export default function SellPage() {
       setUpiAmount("");
       setTenderReceived("");
       setCustomerPhone("");
-      setShowCustomer(false);
       setShowUpiModal(false);
       setShowCashModal(false);
       toast.success(`Bill #${bill.billNumber} Punched!`);
     },
     onError: (err) => toast.error(err.message),
   });
+
+  const syncOfflineQueue = useCallback(async () => {
+    const queue = offlineStorage.getQueue();
+    if (queue.length === 0) return;
+
+    for (const b of queue) {
+      try {
+        const d = new Date(b.timestamp);
+        d.setHours(0, 0, 0, 0);
+        await createBill.mutateAsync({
+          kioskId: b.kioskId,
+          date: d,
+          paymentMode: b.paymentMode,
+          orderType: b.orderType || "DINE_IN",
+          tenderAmount: b.tenderAmount,
+          changeReturned: b.changeReturned,
+          upiTransactionRef: b.upiRef,
+          cashAmount: b.cashAmount,
+          upiAmount: b.upiAmount,
+          customerPhone: b.customerPhone,
+          orderChannel: (b.orderChannel as any) || "WALK_IN",
+          items: b.items,
+        });
+        offlineStorage.removeBill(b.localId);
+      } catch (err) {
+        console.error("Failed syncing bill", b.localId, err);
+        break;
+      }
+    }
+    setOfflinePendingCount(offlineStorage.getPendingCount());
+  }, [createBill]);
 
   // Offline / Online monitoring
   useEffect(() => {
@@ -257,7 +315,7 @@ export default function SellPage() {
     };
 
     const handleQueueUpdate = (e: any) => {
-      setOfflinePendingCount(e.detail || offlineStorage.getPendingCount());
+      setOfflinePendingCount(e.detail ?? offlineStorage.getPendingCount());
     };
 
     window.addEventListener("online", handleOnline);
@@ -269,33 +327,7 @@ export default function SellPage() {
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("kiosk_offline_queue_updated", handleQueueUpdate);
     };
-  }, []);
-
-  const syncOfflineQueue = async () => {
-    const queue = offlineStorage.getQueue();
-    if (queue.length === 0) return;
-
-    for (const b of queue) {
-      try {
-        await createBill.mutateAsync({
-          kioskId: b.kioskId,
-          date: new Date(b.timestamp),
-          paymentMode: b.paymentMode,
-          upiTransactionRef: b.upiRef,
-          cashAmount: b.cashAmount,
-          upiAmount: b.upiAmount,
-          customerPhone: b.customerPhone,
-          orderChannel: (b.orderChannel as any) || "WALK_IN",
-          items: b.items,
-        });
-        offlineStorage.removeBill(b.localId);
-      } catch (err) {
-        console.error("Failed syncing bill", b.localId, err);
-        break;
-      }
-    }
-    setOfflinePendingCount(offlineStorage.getPendingCount());
-  };
+  }, [syncOfflineQueue]);
 
   const toggleSoundbox = () => {
     const nextState = !soundboxOn;
@@ -304,24 +336,69 @@ export default function SellPage() {
     toast.info(nextState ? "Soundbox Audio ON (Hindi Voice)" : "Soundbox Audio Muted");
   };
 
+  const getEffectivePrice = (basePrice: number) =>
+    activeRule ? applyDynamicDiscountPercent(basePrice, activeRule.discountPercent) : basePrice;
+
+  const total = cart.reduce((sum, item) => {
+    const effectiveBase = getEffectivePrice(item.unitPrice);
+    const modTotal = item.modifiers?.reduce((s, m) => s + m.price, 0) || 0;
+    return sum + (effectiveBase + modTotal) * item.quantity;
+  }, 0);
+
+  const handleHoldCurrentBill = useCallback(() => {
+    if (cart.length === 0) {
+      toast.error("Cart is empty. Nothing to park!");
+      return;
+    }
+    const newHeld: HeldBill = {
+      id: "HELD-" + Date.now().toString().slice(-6),
+      label: `Order ${heldBills.length + 1} (${new Date().toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })})`,
+      savedAt: new Date().toLocaleTimeString("en-IN"),
+      cart: [...cart],
+      orderType,
+      customerPhone: customerPhone || undefined,
+    };
+    saveHeldBills([...heldBills, newHeld]);
+    setCart([]);
+    setCustomerPhone("");
+    toast.success("Bill parked! [F9 to recall]");
+  }, [cart, customerPhone, heldBills, orderType, saveHeldBills]);
+
+  const generateUpiQr = useCallback(async () => {
+    const vpa = profile.data?.assignedKiosk?.upiId || "kiosk.pos@upi";
+    const name = profile.data?.assignedKiosk?.name || "Kiosk ERP";
+    const upiString = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(
+      name
+    )}&am=${total}&cu=INR`;
+
+    try {
+      const url = await QRCode.toDataURL(upiString, { width: 260, margin: 1 });
+      setQrCodeDataUrl(url);
+      setShowUpiModal(true);
+    } catch {
+      toast.error("Failed to generate UPI QR code");
+    }
+  }, [profile.data?.assignedKiosk?.name, profile.data?.assignedKiosk?.upiId, total]);
+
   // High-Speed Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is currently typing in an input/textarea
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
       const isInput = tag === "input" || tag === "textarea" || tag === "select";
 
-      // F2 or Alt+C -> Cash Tender
       if (e.key === "F2" || (e.altKey && e.key.toLowerCase() === "c")) {
         e.preventDefault();
         if (cart.length > 0) {
           setPaymentMode("CASH");
+          setTenderReceived(String(total));
           setShowCashModal(true);
         }
         return;
       }
 
-      // F4 or Alt+U -> UPI QR
       if (e.key === "F4" || (e.altKey && e.key.toLowerCase() === "u")) {
         e.preventDefault();
         if (cart.length > 0) {
@@ -331,28 +408,24 @@ export default function SellPage() {
         return;
       }
 
-      // F8 -> Hold/Park Bill
       if (e.key === "F8") {
         e.preventDefault();
         handleHoldCurrentBill();
         return;
       }
 
-      // F9 -> View Parked Bills
       if (e.key === "F9") {
         e.preventDefault();
         setShowHeldModal(true);
         return;
       }
 
-      // Space or '/' when not typing -> focus search
       if (!isInput && (e.key === "/" || e.key === " ")) {
         e.preventDefault();
         searchInputRef.current?.focus();
         return;
       }
 
-      // Esc -> close dialogs
       if (e.key === "Escape") {
         setShowCashModal(false);
         setShowUpiModal(false);
@@ -363,7 +436,7 @@ export default function SellPage() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cart, heldBills]);
+  }, [cart.length, generateUpiQr, handleHoldCurrentBill, total]);
 
   const addToCart = (
     item: { id: string; name: string; sellPrice: number; unit: string },
@@ -371,7 +444,6 @@ export default function SellPage() {
     note?: string
   ) => {
     setCart((prev) => {
-      // Find existing with same item and identical modifiers
       const existing = prev.find(
         (c) =>
           c.itemId === item.id &&
@@ -409,40 +481,13 @@ export default function SellPage() {
     setCart((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const total = cart.reduce((sum, item) => {
-    const modTotal = item.modifiers?.reduce((s, m) => s + m.price, 0) || 0;
-    return sum + (item.unitPrice + modTotal) * item.quantity;
-  }, 0);
-
-  // Park / Hold current bill
-  const handleHoldCurrentBill = () => {
-    if (cart.length === 0) {
-      toast.error("Cart is empty. Nothing to park!");
-      return;
-    }
-    const newHeld: HeldBill = {
-      id: "HELD-" + Date.now().toString().slice(-6),
-      label: `Order ${heldBills.length + 1} (${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })})`,
-      savedAt: new Date().toLocaleTimeString("en-IN"),
-      cart: [...cart],
-      orderType,
-      customerPhone: customerPhone || undefined,
-    };
-    saveHeldBills([...heldBills, newHeld]);
-    setCart([]);
-    setCustomerPhone("");
-    toast.success(`Bill parked! [F9 to recall]`);
-  };
-
-  // Restore parked bill
   const handleRestoreHeldBill = (held: HeldBill) => {
     if (cart.length > 0) {
-      // Auto-hold active cart first
       saveHeldBills([
         ...heldBills.filter((h) => h.id !== held.id),
         {
           id: "HELD-" + Date.now().toString().slice(-6),
-          label: `Previous Active Order`,
+          label: "Previous Active Order",
           savedAt: new Date().toLocaleTimeString("en-IN"),
           cart: [...cart],
           orderType,
@@ -457,22 +502,6 @@ export default function SellPage() {
     setCustomerPhone(held.customerPhone || "");
     setShowHeldModal(false);
     toast.success(`Restored ${held.label}`);
-  };
-
-  const generateUpiQr = async () => {
-    const vpa = profile.data?.assignedKiosk?.upiId || "kiosk.pos@upi";
-    const name = profile.data?.assignedKiosk?.name || "Kiosk ERP";
-    const upiString = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(
-      name
-    )}&am=${total}&cu=INR`;
-
-    try {
-      const url = await QRCode.toDataURL(upiString, { width: 260, margin: 1 });
-      setQrCodeDataUrl(url);
-      setShowUpiModal(true);
-    } catch {
-      toast.error("Failed to generate UPI QR code");
-    }
   };
 
   const handleCommitSale = (selectedMode: "CASH" | "UPI" | "MIXED") => {
@@ -498,14 +527,20 @@ export default function SellPage() {
       items: cart.map((c) => ({
         itemId: c.itemId,
         quantity: c.quantity,
-        unitPrice: c.unitPrice,
+        unitPrice: getEffectivePrice(c.unitPrice),
         modifiers: c.modifiers,
         notes: c.notes,
       })),
     };
 
     if (!navigator.onLine) {
-      offlineStorage.saveBill(billPayload as any);
+      offlineStorage.saveBill({
+        ...billPayload,
+        total,
+      });
+      if (selectedMode === "UPI" || selectedMode === "MIXED") {
+        soundbox.announcePayment(total);
+      }
       toast.success("Bill saved in Offline Queue!");
       setCart([]);
       setShowCashModal(false);
@@ -516,51 +551,11 @@ export default function SellPage() {
     createBill.mutate(billPayload);
   };
 
-  const printKOTSlip = (billData: any) => {
-    const rawKOT = generateKOTPrintText({
-      kioskName: billData.kioskName || "Kiosk Counter",
-      tokenNumber: String(billData.billNumber).padStart(4, "0"),
-      billNumber: billData.billNumber,
-      time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-      orderType: billData.orderType || "DINE_IN",
-      operatorName: profile.data?.name,
-      items: billData.items,
-    });
-    printThermalRaw(rawKOT, `KOT-${billData.billNumber}`);
-  };
-
-  const printCustomerReceiptSlip = (billData: any) => {
-    const rawReceipt = generateReceiptPrintText({
-      kioskName: billData.kioskName || "Kiosk Counter",
-      location: billData.location,
-      gstin: billData.gstin,
-      fssai: billData.fssai,
-      billNumber: billData.billNumber,
-      tokenNumber: String(billData.billNumber).padStart(4, "0"),
-      date: new Date().toLocaleDateString("en-IN"),
-      time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-      orderType: billData.orderType || "DINE_IN",
-      paymentMode: billData.paymentMode,
-      operatorName: profile.data?.name,
-      customerPhone: billData.customerPhone,
-      items: billData.items,
-      subtotal: billData.subtotal || billData.total,
-      cgst: billData.cgstAmount || 0,
-      sgst: billData.sgstAmount || 0,
-      total: billData.total,
-      tenderAmount: billData.tenderAmount,
-      changeReturned: billData.changeReturned,
-    });
-    printThermalRaw(rawReceipt, `Receipt-${billData.billNumber}`);
-  };
-
-  // Filter items by search
   const filteredItems = items.data?.filter((item: any) => {
     if (!searchQuery) return true;
     return item.name.toLowerCase().includes(searchQuery.toLowerCase());
   });
 
-  // Sample default modifier presets based on category
   const getModifiersForItem = (item: any): ModifierOption[] => {
     if (item.category === "BEVERAGE") {
       return [
@@ -591,14 +586,28 @@ export default function SellPage() {
             ⚡
           </div>
           <div>
-            <h1 className="font-extrabold text-sm leading-none flex items-center gap-1.5">
-              SPEED POS COUNTER
+            <div className="flex items-center gap-1.5">
+              <h1 className="font-extrabold text-sm leading-none">SPEED POS COUNTER</h1>
               {isOnline ? (
-                <span className="h-2 w-2 rounded-full bg-emerald-400 inline-block" />
+                <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/30 text-[9px] py-0 px-1.5 gap-1">
+                  <Wifi className="h-2.5 w-2.5" /> Online
+                </Badge>
               ) : (
-                <span className="h-2 w-2 rounded-full bg-red-400 inline-block animate-ping" />
+                <Badge variant="destructive" className="text-[9px] py-0 px-1.5 gap-1 animate-pulse">
+                  <WifiOff className="h-2.5 w-2.5" /> Offline
+                </Badge>
               )}
-            </h1>
+              {offlinePendingCount > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-5 text-[10px] px-1.5 border-amber-400 bg-amber-500/20 text-amber-200"
+                  onClick={syncOfflineQueue}
+                >
+                  Sync {offlinePendingCount}
+                </Button>
+              )}
+            </div>
             <span className="text-[10px] text-slate-400 font-mono">
               F2 Cash • F4 UPI • F8 Park • Space Search
             </span>
@@ -664,7 +673,7 @@ export default function SellPage() {
           )}
         </div>
 
-        {/* Order Type Toggle: DINE-IN vs TAKEAWAY vs DELIVERY */}
+        {/* Order Type Toggle: DINE-IN vs TAKEAWAY */}
         <div className="flex bg-slate-100 p-0.5 rounded-lg border text-xs shrink-0">
           <button
             onClick={() => setOrderType("DINE_IN")}
@@ -690,16 +699,16 @@ export default function SellPage() {
       </div>
 
       {/* Dynamic Pricing Alert */}
-      {activeRules.data && activeRules.data.length > 0 && (
+      {activeRule && (
         <div className="bg-amber-500/10 border border-amber-500/30 text-amber-900 rounded-lg p-2 text-xs flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-bold">
             <Zap className="h-3.5 w-3.5 text-amber-600" />
-            <span>{activeRules.data[0].name} (Live)</span>
+            <span>{activeRule.name} (Auto-Applied to Prices)</span>
           </div>
           <Badge className="bg-amber-600 text-white font-bold text-[10px]">
-            {activeRules.data[0].discountPercent > 0
-              ? `-${activeRules.data[0].discountPercent}% OFF`
-              : `+${Math.abs(activeRules.data[0].discountPercent)}% SURGE`}
+            {activeRule.discountPercent > 0
+              ? `-${activeRule.discountPercent}% OFF`
+              : `+${Math.abs(activeRule.discountPercent)}% SURGE`}
           </Badge>
         </div>
       )}
@@ -721,6 +730,8 @@ export default function SellPage() {
                 const totalInCart = inCart.reduce((s, c) => s + c.quantity, 0);
                 const is86ed =
                   kioskMenu.data?.items?.find((ki: any) => ki.id === item.id)?.is86ed || false;
+                const displayPrice = getEffectivePrice(item.sellPrice);
+                const hasAdjustment = displayPrice !== item.sellPrice;
 
                 return (
                   <div
@@ -744,9 +755,16 @@ export default function SellPage() {
                           </Badge>
                         )}
                       </div>
-                      <p className="text-sm font-black text-orange-600 mt-1 font-mono">
-                        {formatRupee(item.sellPrice)}
-                      </p>
+                      <div className="flex items-baseline gap-1.5 mt-1">
+                        <p className="text-sm font-black text-orange-600 font-mono">
+                          {formatRupee(displayPrice)}
+                        </p>
+                        {hasAdjustment && (
+                          <span className="text-[11px] text-slate-400 line-through font-mono">
+                            {formatRupee(item.sellPrice)}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 mt-2">
@@ -832,8 +850,9 @@ export default function SellPage() {
               ) : (
                 <div className="space-y-2 max-h-[35vh] overflow-y-auto pr-1">
                   {cart.map((item, idx) => {
+                    const effectiveBase = getEffectivePrice(item.unitPrice);
                     const modTotal = item.modifiers?.reduce((s, m) => s + m.price, 0) || 0;
-                    const linePrice = (item.unitPrice + modTotal) * item.quantity;
+                    const linePrice = (effectiveBase + modTotal) * item.quantity;
 
                     return (
                       <div key={idx} className="flex justify-between items-start py-1.5 border-b last:border-0 text-xs">
@@ -898,25 +917,66 @@ export default function SellPage() {
               {cart.length > 0 && (
                 <div className="space-y-2 pt-2 border-t">
                   <div className="flex justify-between items-baseline">
-                    <span className="text-xs font-semibold text-slate-600">Grand Total</span>
+                    <span className="text-xs font-semibold text-slate-600">Subtotal (Pre-GST)</span>
                     <span className="text-2xl font-black text-orange-600 font-mono">
                       {formatRupee(total)}
                     </span>
                   </div>
 
-                  {/* Customer Phone Bar */}
-                  <div className="flex gap-1.5">
-                    <Input
-                      placeholder="Customer phone (10 digits)"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                      className="h-8 text-xs font-mono"
-                      maxLength={10}
-                    />
+                  {/* Customer Phone & Chai Club Loyalty */}
+                  <div className="space-y-1.5">
+                    <div className="flex gap-1.5">
+                      <Input
+                        placeholder="Customer phone (10 digits)"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                        className="h-8 text-xs font-mono"
+                        maxLength={10}
+                      />
+                      {customerPhone.length === 10 && stampCard.data && (
+                        <Badge className="bg-amber-600 text-[10px] text-white shrink-0">
+                          ⭐ {stampCard.data.stampsCount}/5 Chais
+                        </Badge>
+                      )}
+                    </div>
+
                     {customerPhone.length === 10 && stampCard.data && (
-                      <Badge className="bg-amber-600 text-[10px] text-white shrink-0">
-                        ⭐ {stampCard.data.stampsCount}/5 Chais
-                      </Badge>
+                      <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs space-y-1">
+                        <div className="flex justify-between items-center">
+                          <span className="font-semibold text-amber-900">
+                            {customerLookup.data?.name || "Chai Club Member"} ({customerLookup.data?.loyaltyPts || 0} pts)
+                          </span>
+                          <span className="font-mono text-amber-800 font-bold">
+                            {"⭐".repeat(stampCard.data.stampsCount)}{"⚪".repeat(5 - stampCard.data.stampsCount)}
+                          </span>
+                        </div>
+                        {stampCard.data.freeChaisAvailable > 0 && (
+                          <div className="flex justify-between items-center pt-1 border-t border-amber-200">
+                            <span className="font-semibold text-emerald-800">
+                              🎁 {stampCard.data.freeChaisAvailable} Free Chai Ready
+                            </span>
+                            <Button
+                              size="sm"
+                              className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                              onClick={() => {
+                                redeemReward.mutate(
+                                  { phone: customerPhone },
+                                  {
+                                    onSuccess: () => {
+                                      toast.success("1 Free Chai claimed!");
+                                      stampCard.refetch();
+                                    },
+                                    onError: (err: any) => toast.error(err.message),
+                                  }
+                                );
+                              }}
+                              disabled={redeemReward.isPending}
+                            >
+                              Claim Free Chai
+                            </Button>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -965,7 +1025,7 @@ export default function SellPage() {
 
           <div className="space-y-3">
             <div className="bg-slate-100 p-3 rounded-xl flex justify-between items-center font-mono">
-              <span className="text-xs font-bold text-slate-600">Bill Total:</span>
+              <span className="text-xs font-bold text-slate-600">Subtotal:</span>
               <span className="text-2xl font-black text-slate-900">{formatRupee(total)}</span>
             </div>
 
@@ -1051,13 +1111,19 @@ export default function SellPage() {
             </div>
           )}
 
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             <span className="text-2xl font-extrabold text-orange-600 block font-mono">
               {formatRupee(total)}
             </span>
             <span className="text-[11px] text-muted-foreground block font-mono">
               {profile.data?.assignedKiosk?.upiId || "kiosk@upi"}
             </span>
+            <Input
+              placeholder="UPI Ref (Optional)"
+              value={upiRef}
+              onChange={(e) => setUpiRef(e.target.value)}
+              className="h-8 text-xs mt-2"
+            />
           </div>
 
           <Button
@@ -1090,7 +1156,14 @@ export default function SellPage() {
           ) : (
             <div className="space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">
               {heldBills.map((held) => {
-                const heldTotal = held.cart.reduce((s, c) => s + c.unitPrice * c.quantity, 0);
+                const heldTotal = held.cart.reduce(
+                  (s, c) =>
+                    s +
+                    (getEffectivePrice(c.unitPrice) +
+                      (c.modifiers?.reduce((ms, m) => ms + m.price, 0) || 0)) *
+                      c.quantity,
+                  0
+                );
                 return (
                   <div
                     key={held.id}
@@ -1242,13 +1315,19 @@ export default function SellPage() {
                 className="bg-emerald-600 hover:bg-emerald-700 text-xs gap-1 h-8 font-semibold text-white"
                 onClick={() => {
                   const text = whatsappService.formatCustomerEBill({
-                    billNumber: lastCreatedBill.billNumber,
+                    billNumber: String(lastCreatedBill.billNumber),
                     kioskName: lastCreatedBill.kioskName,
                     date: new Date().toLocaleDateString("en-IN"),
-                    items: lastCreatedBill.items,
+                    tokenNumber: String(lastCreatedBill.billNumber).padStart(4, "0"),
+                    items: lastCreatedBill.items.map((it: any) => ({
+                      name: it.name,
+                      quantity: it.quantity,
+                      price: it.unitPrice,
+                      total: it.lineTotal,
+                    })),
                     subtotal: lastCreatedBill.subtotal || lastCreatedBill.total,
-                    discount: lastCreatedBill.discount || 0,
-                    gstAmount: lastCreatedBill.tax || 0,
+                    discount: lastCreatedBill.discountAmount || 0,
+                    gstAmount: lastCreatedBill.gstAmount || 0,
                     total: lastCreatedBill.total,
                     paymentMode: lastCreatedBill.paymentMode,
                   });

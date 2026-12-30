@@ -1,3 +1,5 @@
+import { PrismaClient } from "@prisma/client";
+
 export interface StampProgressionResult {
   nextStamps: number;
   rewardEarned: boolean;
@@ -50,5 +52,64 @@ export function generateWhatsAppPassbookMessage(options: {
   return {
     message,
     url: `https://wa.me/91${options.phone}?text=${encoded}`,
+  };
+}
+
+export async function creditCustomerLoyalty(
+  db: PrismaClient,
+  options: { phone: string; name?: string; billAmount?: number }
+) {
+  const billAmount = options.billAmount || 0;
+  const pointsEarned = billAmount > 0 ? Math.floor(billAmount / 10) : 0;
+
+  let customer = await db.customer.findUnique({
+    where: { phone: options.phone },
+  });
+
+  if (!customer) {
+    customer = await db.customer.create({
+      data: {
+        phone: options.phone,
+        name: options.name || "Valued Customer",
+        totalVisits: 1,
+        stampsCount: 1,
+        freeChaisAvailable: 0,
+        loyaltyPts: pointsEarned,
+        totalSpend: billAmount,
+        lastVisitAt: new Date(),
+      },
+    });
+    return {
+      customer,
+      stampsCount: 1,
+      targetStamps: 5,
+      freeChaisAvailable: 0,
+      earnedReward: false,
+    };
+  }
+
+  const { newStamps, rewardEarned, extraReward } = calculateLoyaltyStampProgression(
+    customer.stampsCount,
+    5
+  );
+
+  customer = await db.customer.update({
+    where: { id: customer.id },
+    data: {
+      totalVisits: customer.totalVisits + 1,
+      totalSpend: customer.totalSpend + billAmount,
+      loyaltyPts: customer.loyaltyPts + pointsEarned,
+      stampsCount: newStamps,
+      freeChaisAvailable: customer.freeChaisAvailable + extraReward,
+      lastVisitAt: new Date(),
+    },
+  });
+
+  return {
+    customer,
+    stampsCount: newStamps,
+    targetStamps: 5,
+    freeChaisAvailable: customer.freeChaisAvailable,
+    earnedReward: rewardEarned,
   };
 }

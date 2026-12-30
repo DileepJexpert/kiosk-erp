@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   isRuleActiveAtTime,
   calculateAdjustedPrice,
+  isDbRuleActiveAtTime,
+  applyDynamicDiscountPercent,
 } from "@/server/services/dynamic-pricing.service";
 
 describe("Automated Dynamic Pricing Engine", () => {
@@ -107,6 +109,42 @@ describe("Automated Dynamic Pricing Engine", () => {
     it("should never produce a negative price", () => {
       const price = calculateAdjustedPrice(30, "FIXED_AMOUNT", -50);
       expect(price).toBe(0);
+    });
+  });
+
+  describe("Database DynamicPricingRule conventions", () => {
+    it("should treat positive discountPercent as discount and negative as surge", () => {
+      // +15 -> 15% OFF
+      expect(applyDynamicDiscountPercent(100, 15)).toBe(85);
+      // -10 -> 10% SURGE
+      expect(applyDynamicDiscountPercent(50, -10)).toBe(55);
+    });
+
+    it("should match comma-separated daysOfWeek and HH:MM schedule strings", () => {
+      const wednesday330pm = new Date("2026-10-28T15:30:00");
+      expect(
+        isDbRuleActiveAtTime(
+          {
+            isActive: true,
+            startTime: "15:00",
+            endTime: "17:00",
+            daysOfWeek: "1,2,3,4,5",
+          },
+          wednesday330pm
+        )
+      ).toBe(true);
+
+      expect(
+        isDbRuleActiveAtTime(
+          {
+            isActive: true,
+            startTime: "15:00",
+            endTime: "17:00",
+            daysOfWeek: "0,6",
+          },
+          wednesday330pm
+        )
+      ).toBe(false);
     });
   });
 });

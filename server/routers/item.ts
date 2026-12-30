@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createTRPCRouter, ownerProcedure, managerProcedure, operatorProcedure } from "../trpc";
 
 export const itemRouter = createTRPCRouter({
-  list: managerProcedure
+  list: operatorProcedure
     .input(z.object({
       category: z.enum(["FOOD", "BEVERAGE", "SUPPLY", "PACKAGING"]).optional(),
       isActive: z.boolean().optional(),

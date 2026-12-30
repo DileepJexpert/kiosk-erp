@@ -139,6 +139,8 @@ export function generateReceiptPrintText(data: ThermalReceiptData, width = 42): 
 export function generateZReportPrintText(report: any, width = 42): string {
   const line = "=".repeat(width);
   const dashed = "-".repeat(width);
+  const fmtOrBlind = (v: number | null | undefined, prefix = "₹") =>
+    v === null || v === undefined ? "[BLIND AUDIT]" : `${prefix}${v.toFixed(2)}`;
 
   let out = "";
   out += line + "\n";
@@ -151,29 +153,36 @@ export function generateZReportPrintText(report: any, width = 42): string {
   out += dashed + "\n";
   out += centerText("SALES & REVENUE SUMMARY", width) + "\n";
   out += dashed + "\n";
-  out += padRow("Gross Sales:", `₹${report.financials.grossSales.toFixed(2)}`, width) + "\n";
-  out += padRow("Total Discounts:", `-₹${report.financials.totalDiscounts.toFixed(2)}`, width) + "\n";
-  out += padRow("NET REVENUE:", `₹${report.financials.netRevenue.toFixed(2)}`, width) + "\n";
-  out += padRow("Total GST:", `₹${report.financials.totalGst.toFixed(2)}`, width) + "\n";
+  out += padRow("Gross Sales:", fmtOrBlind(report.financials.grossSales), width) + "\n";
+  out += padRow("Total Discounts:", `-₹${(report.financials.totalDiscounts || 0).toFixed(2)}`, width) + "\n";
+  out += padRow("NET REVENUE:", fmtOrBlind(report.financials.netRevenue), width) + "\n";
+  out += padRow("Total GST:", fmtOrBlind(report.financials.totalGst), width) + "\n";
   out += padRow("Total Orders:", String(report.metrics.totalBills), width) + "\n";
-  out += padRow("Average Order Value:", `₹${report.financials.aov.toFixed(2)}`, width) + "\n";
+  out += padRow("Average Order Value:", fmtOrBlind(report.financials.aov), width) + "\n";
 
   out += dashed + "\n";
   out += centerText("PAYMENT METHOD BREAKDOWN", width) + "\n";
   out += dashed + "\n";
-  out += padRow(`Cash (${report.payments.cash.count}):`, `₹${report.payments.cash.amount.toFixed(2)}`, width) + "\n";
-  out += padRow(`UPI (${report.payments.upi.count}):`, `₹${report.payments.upi.amount.toFixed(2)}`, width) + "\n";
+  out += padRow(`Cash (${report.payments.cash.count}):`, fmtOrBlind(report.payments.cash.amount), width) + "\n";
+  out += padRow(`UPI (${report.payments.upi.count}):`, fmtOrBlind(report.payments.upi.amount), width) + "\n";
 
   out += dashed + "\n";
   out += centerText("CASH DRAWER RECONCILIATION", width) + "\n";
   out += dashed + "\n";
-  out += padRow("Cash Sales:", `₹${report.drawerReconciliation.cashRevenue.toFixed(2)}`, width) + "\n";
-  out += padRow("Petty Expenses:", `-₹${report.drawerReconciliation.totalPettyCashExpenses.toFixed(2)}`, width) + "\n";
-  out += padRow("Expected in Drawer:", `₹${report.drawerReconciliation.expectedCashInDrawer.toFixed(2)}`, width) + "\n";
-  out += padRow("Actual Drop Count:", `₹${report.drawerReconciliation.actualCashCollected.toFixed(2)}`, width) + "\n";
+  out += padRow("Cash Sales:", fmtOrBlind(report.drawerReconciliation.cashRevenue), width) + "\n";
+  out += padRow("Petty Expenses:", `-₹${(report.drawerReconciliation.totalPettyCashExpenses || 0).toFixed(2)}`, width) + "\n";
+  out += padRow("Expected in Drawer:", fmtOrBlind(report.drawerReconciliation.expectedCashInDrawer), width) + "\n";
+  out += padRow("Actual Drop Count:", `₹${(report.drawerReconciliation.actualCashCollected || 0).toFixed(2)}`, width) + "\n";
 
   const shortage = report.drawerReconciliation.shortage;
-  const statusStr = shortage === 0 ? "BALANCED" : shortage > 0 ? `SHORTAGE -₹${shortage}` : `SURPLUS +₹${Math.abs(shortage)}`;
+  const statusStr =
+    shortage === null || shortage === undefined
+      ? "PENDING OWNER AUDIT"
+      : shortage === 0
+      ? "BALANCED"
+      : shortage > 0
+      ? `SHORTAGE -₹${shortage}`
+      : `SURPLUS +₹${Math.abs(shortage)}`;
   out += line + "\n";
   out += padRow("DRAWER AUDIT STATUS:", statusStr, width) + "\n";
   out += line + "\n\n";

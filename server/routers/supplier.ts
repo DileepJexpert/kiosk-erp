@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { createTRPCRouter, ownerProcedure } from "../trpc";
+import { createTRPCRouter, ownerProcedure, operatorProcedure } from "../trpc";
 
 export const supplierRouter = createTRPCRouter({
-  list: ownerProcedure.query(async ({ ctx }) => {
+  list: operatorProcedure.query(async ({ ctx }) => {
     return ctx.db.supplier.findMany({
       orderBy: { name: "asc" },
       include: { _count: { select: { purchases: true } } },

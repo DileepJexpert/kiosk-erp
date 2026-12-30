@@ -1,6 +1,10 @@
 import { db } from "@/lib/db";
 import { PaymentMode, OrderChannel } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
+import {
+  getActiveRulesForKiosk,
+  applyDynamicDiscountPercent,
+} from "./dynamic-pricing.service";
 
 export interface ModifierOption {
   name: string;
@@ -36,6 +40,8 @@ export interface CreateBillOptions {
   discountReason?: string;
   tenderAmount?: number;
   changeReturned?: number;
+  enforceCatalogPrice?: boolean;
+  applyDynamicPricing?: boolean;
 }
 
 export function calculateBillTotals(
@@ -108,26 +114,87 @@ export async function createBill(
     });
   }
 
-  // Fetch item GST rates
   const itemIds = items.map((i) => i.itemId);
+
+  // Check Auto-86 out-of-stock status for this kiosk
+  const unavailableRows = await db.kioskItemAvailability.findMany({
+    where: {
+      kioskId,
+      itemId: { in: itemIds },
+      isAvailable: false,
+    },
+    include: { item: { select: { name: true } } },
+  });
+
+  if (unavailableRows.length > 0) {
+    const names = unavailableRows.map((r) => r.item.name).join(", ");
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Cannot order out-of-stock (86'd) items: ${names}`,
+    });
+  }
+
+  // Fetch item metadata & catalog prices
   const dbItems = await db.item.findMany({
     where: { id: { in: itemIds } },
-    select: { id: true, gstRate: true },
+    select: { id: true, name: true, gstRate: true, sellPrice: true, isActive: true },
   });
-  const gstMap = new Map(dbItems.map((i) => [i.id, i.gstRate]));
+  const dbItemMap = new Map(dbItems.map((i) => [i.id, i]));
+
+  // Resolve active dynamic pricing rule if applicable
+  const shouldApplyDynamic =
+    options?.applyDynamicPricing !== false &&
+    (options?.orderChannel === undefined ||
+      options.orderChannel === "WALK_IN" ||
+      options.orderChannel === "PHONE" ||
+      options.orderChannel === "OTHER");
+
+  const activeRules = shouldApplyDynamic ? await getActiveRulesForKiosk(db, kioskId) : [];
+  const activeRule = activeRules[0];
+
+  const resolvedItems = items.map((i) => {
+    const dbItem = dbItemMap.get(i.itemId);
+    if (!dbItem || !dbItem.isActive) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Item ${i.itemId} is unavailable or inactive`,
+      });
+    }
+
+    let basePrice = i.unitPrice;
+    if (options?.enforceCatalogPrice || (shouldApplyDynamic && dbItem.sellPrice > 0)) {
+      if (dbItem.sellPrice <= 0) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Item ${dbItem.name} is not configured for sale`,
+        });
+      }
+      basePrice = dbItem.sellPrice;
+    }
+
+    const effectiveUnitPrice = activeRule
+      ? applyDynamicDiscountPercent(basePrice, activeRule.discountPercent)
+      : basePrice;
+
+    return {
+      ...i,
+      unitPrice: effectiveUnitPrice,
+      gstRate: dbItem.gstRate || 5,
+    };
+  });
 
   const calculation = calculateBillTotals(
-    items.map((i) => ({
+    resolvedItems.map((i) => ({
       quantity: i.quantity,
       unitPrice: i.unitPrice,
       modifiers: i.modifiers,
-      gstRate: gstMap.get(i.itemId) || 5,
+      gstRate: i.gstRate,
     })),
     options?.channelCommissionRate,
     options?.discountAmount || 0
   );
 
-  const billItemsToCreate = items.map((item, index) => ({
+  const billItemsToCreate = resolvedItems.map((item, index) => ({
     itemId: item.itemId,
     quantity: item.quantity,
     unitPrice: item.unitPrice,
@@ -137,6 +204,9 @@ export async function createBill(
     gstRate: calculation.billItems[index].gstRate,
     gstAmount: calculation.billItems[index].gstAmount,
   }));
+
+  const dynamicRuleNote = activeRule ? `[${activeRule.name}]` : undefined;
+  const combinedNotes = [notes, dynamicRuleNote].filter(Boolean).join(" ") || undefined;
 
   return db.bill.create({
     data: {
@@ -149,7 +219,7 @@ export async function createBill(
       sgstAmount: calculation.sgstAmount,
       total: calculation.total,
       discountAmount: options?.discountAmount || 0,
-      discountReason: options?.discountReason,
+      discountReason: options?.discountReason || (activeRule ? activeRule.name : undefined),
       tenderAmount: options?.tenderAmount,
       changeReturned: options?.changeReturned,
       orderType: options?.orderType || "DINE_IN",
@@ -166,7 +236,7 @@ export async function createBill(
       customerName,
       customerPhone,
       customerId: options?.customerId,
-      notes,
+      notes: combinedNotes,
       items: {
         create: billItemsToCreate,
       },
@@ -207,12 +277,11 @@ export async function getDaySummary(kioskId: string, date: Date) {
   };
 }
 
-export async function generateZReport(kioskId: string, date: Date) {
-  const startOfDay = new Date(date);
-  startOfDay.setHours(0, 0, 0, 0);
-  const endOfDay = new Date(date);
-  endOfDay.setHours(23, 59, 59, 999);
-
+export async function generateZReport(
+  kioskId: string,
+  date: Date,
+  options?: { hideExpectedCash?: boolean }
+) {
   const kiosk = await db.kiosk.findUniqueOrThrow({
     where: { id: kioskId },
     include: { operator: true },
@@ -288,10 +357,12 @@ export async function generateZReport(kioskId: string, date: Date) {
   }
 
   const topItems = Array.from(itemMap.values()).sort((a, b) => b.revenue - a.revenue);
+  const isBlindRedacted = !!options?.hideExpectedCash;
 
   return {
     reportNumber: `ZR-${kioskId.slice(-4).toUpperCase()}-${date.toISOString().split("T")[0]}`,
     generatedAt: new Date(),
+    isBlindRedacted,
     kiosk: {
       id: kiosk.id,
       name: kiosk.name,
@@ -305,38 +376,48 @@ export async function generateZReport(kioskId: string, date: Date) {
       lastBillTime: bills[bills.length - 1]?.createdAt || null,
     },
     financials: {
-      grossSales: Math.round(grossSales * 100) / 100,
+      grossSales: isBlindRedacted ? null : Math.round(grossSales * 100) / 100,
       totalDiscounts: Math.round(totalDiscounts * 100) / 100,
-      netRevenue: Math.round(netRevenue * 100) / 100,
-      totalGst: Math.round(totalGst * 100) / 100,
-      cgst: Math.round(cgst * 100) / 100,
-      sgst: Math.round(sgst * 100) / 100,
-      aov: activeBills.length > 0 ? Math.round((netRevenue / activeBills.length) * 100) / 100 : 0,
+      netRevenue: isBlindRedacted ? null : Math.round(netRevenue * 100) / 100,
+      totalGst: isBlindRedacted ? null : Math.round(totalGst * 100) / 100,
+      cgst: isBlindRedacted ? null : Math.round(cgst * 100) / 100,
+      sgst: isBlindRedacted ? null : Math.round(sgst * 100) / 100,
+      aov:
+        isBlindRedacted || activeBills.length === 0
+          ? null
+          : Math.round((netRevenue / activeBills.length) * 100) / 100,
     },
     payments: {
-      cash: { count: cashBills.length, amount: cashRevenue },
-      upi: { count: upiBills.length, amount: upiRevenue },
-      mixed: { count: mixedBills.length, amount: mixedBills.reduce((s, b) => s + b.total, 0) },
+      cash: { count: cashBills.length, amount: isBlindRedacted ? null : cashRevenue },
+      upi: { count: upiBills.length, amount: isBlindRedacted ? null : upiRevenue },
+      mixed: {
+        count: mixedBills.length,
+        amount: isBlindRedacted ? null : mixedBills.reduce((s, b) => s + b.total, 0),
+      },
     },
     orderTypes: {
-      dineIn: { count: dineInBills.length, amount: dineInBills.reduce((s, b) => s + b.total, 0) },
-      takeaway: { count: takeawayBills.length, amount: takeawayBills.reduce((s, b) => s + b.total, 0) },
-      delivery: { count: deliveryBills.length, amount: deliveryBills.reduce((s, b) => s + b.total, 0) },
+      dineIn: { count: dineInBills.length, amount: isBlindRedacted ? null : dineInBills.reduce((s, b) => s + b.total, 0) },
+      takeaway: { count: takeawayBills.length, amount: isBlindRedacted ? null : takeawayBills.reduce((s, b) => s + b.total, 0) },
+      delivery: { count: deliveryBills.length, amount: isBlindRedacted ? null : deliveryBills.reduce((s, b) => s + b.total, 0) },
     },
     drawerReconciliation: {
-      cashRevenue,
+      cashRevenue: isBlindRedacted ? null : cashRevenue,
       totalPettyCashExpenses,
-      expectedCashInDrawer,
+      expectedCashInDrawer: isBlindRedacted ? null : expectedCashInDrawer,
       actualCashCollected,
-      shortage: cashShortage,
-      isBalanced: cashShortage === 0,
+      shortage: isBlindRedacted ? null : cashShortage,
+      isBalanced: isBlindRedacted ? null : cashShortage === 0,
       denominations: cashCollection?.denominations || null,
     },
     metrics: {
       totalBills: activeBills.length,
       cancelledBillsCount: cancelledBills.length,
-      cancelledAmount: cancelledBills.reduce((s, b) => s + b.total, 0),
+      cancelledAmount: isBlindRedacted ? null : cancelledBills.reduce((s, b) => s + b.total, 0),
     },
-    topItems,
+    topItems: topItems.map((it) => ({
+      name: it.name,
+      quantity: it.quantity,
+      revenue: isBlindRedacted ? null : it.revenue,
+    })),
   };
 }

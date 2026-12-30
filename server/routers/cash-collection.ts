@@ -42,7 +42,7 @@ export const cashCollectionRouter = createTRPCRouter({
       };
     }),
 
-  getExpectedCash: operatorProcedure
+  getExpectedCash: ownerProcedure
     .input(z.object({ kioskId: z.string(), date: z.date() }))
     .query(async ({ input }) => {
       return calculateExpectedCash(input.kioskId, input.date);

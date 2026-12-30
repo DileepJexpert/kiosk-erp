@@ -11,8 +11,13 @@ export interface OfflineBill {
     itemId: string;
     quantity: number;
     unitPrice: number;
+    modifiers?: { name: string; price: number }[];
+    notes?: string;
   }[];
   paymentMode: "CASH" | "UPI" | "MIXED";
+  orderType?: "DINE_IN" | "TAKEAWAY" | "DELIVERY";
+  tenderAmount?: number;
+  changeReturned?: number;
   cashAmount?: number;
   upiAmount?: number;
   upiRef?: string;

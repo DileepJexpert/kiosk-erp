@@ -24,10 +24,9 @@ import {
   Coffee,
   Utensils,
   Search,
-  Gift,
   Sparkles,
   Share2,
-  AlertCircle,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -181,6 +180,21 @@ export default function CustomerSelfOrderPage() {
           </div>
         </div>
 
+        {/* Active Dynamic Pricing Banner */}
+        {kioskMenu.data?.activeRule && (
+          <div className="bg-amber-500/10 border border-amber-500/30 text-amber-900 rounded-lg p-2.5 text-xs flex items-center justify-between">
+            <div className="flex items-center gap-1.5 font-bold">
+              <Zap className="h-3.5 w-3.5 text-amber-600" />
+              <span>{kioskMenu.data.activeRule.name}</span>
+            </div>
+            <Badge className="bg-amber-600 text-white font-bold text-[10px]">
+              {kioskMenu.data.activeRule.discountPercent > 0
+                ? `-${kioskMenu.data.activeRule.discountPercent}% OFF`
+                : `+${Math.abs(kioskMenu.data.activeRule.discountPercent)}% SURGE`}
+            </Badge>
+          </div>
+        )}
+
         {/* Menu Items Grid */}
         <div className="space-y-2.5">
           {kioskMenu.isLoading ? (
@@ -210,9 +224,16 @@ export default function CustomerSelfOrderPage() {
                         </Badge>
                       )}
                     </div>
-                    <p className={`text-xs font-bold ${is86ed ? "text-slate-400" : "text-orange-600"}`}>
-                      {formatRupee(item.sellPrice)}
-                    </p>
+                    <div className="flex items-baseline gap-1.5">
+                      <p className={`text-xs font-bold ${is86ed ? "text-slate-400" : "text-orange-600"}`}>
+                        {formatRupee(item.sellPrice)}
+                      </p>
+                      {item.baseSellPrice && item.baseSellPrice !== item.sellPrice && (
+                        <span className="text-[10px] text-slate-400 line-through">
+                          {formatRupee(item.baseSellPrice)}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {is86ed ? (

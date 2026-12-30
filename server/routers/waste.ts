@@ -15,7 +15,7 @@ export const wasteRouter = createTRPCRouter({
           "EXPIRED_SHELF_LIFE",
           "PEST_DAMAGE",
         ]),
-        photoUrl: z.string().optional(),
+        photoUrl: z.string().min(1, "Photo proof is required for spoilage audit"),
         notes: z.string().optional(),
       })
     )
@@ -26,22 +26,41 @@ export const wasteRouter = createTRPCRouter({
 
       const costLoss = Math.round(input.quantity * item.costPrice * 100) / 100;
 
-      return ctx.db.wasteAuditLog.create({
-        data: {
-          kioskId: input.kioskId,
-          itemId: input.itemId,
-          quantity: input.quantity,
-          reason: input.reason,
-          costLoss,
-          photoUrl: input.photoUrl,
-          notes: input.notes,
-          loggedById: ctx.session.user.id,
-        },
-        include: {
-          item: true,
-          kiosk: true,
-          loggedBy: true,
-        },
+      return ctx.db.$transaction(async (tx) => {
+        const log = await tx.wasteAuditLog.create({
+          data: {
+            kioskId: input.kioskId,
+            itemId: input.itemId,
+            quantity: input.quantity,
+            reason: input.reason,
+            costLoss,
+            photoUrl: input.photoUrl,
+            notes: input.notes,
+            loggedById: ctx.session.user.id,
+          },
+          include: {
+            item: true,
+            kiosk: true,
+            loggedBy: true,
+          },
+        });
+
+        // Notify owner automatically for significant spoilage incidents
+        if (costLoss >= 200) {
+          await tx.alert.create({
+            data: {
+              type: "HIGH_WASTAGE",
+              severity: costLoss >= 1000 ? "CRITICAL" : "MEDIUM",
+              title: `Spoilage Logged at ${log.kiosk.name}`,
+              message: `${input.quantity} ${item.unit} of ${item.name} (${input.reason.replace(/_/g, " ")}) — ₹${costLoss} loss with photo proof.`,
+              kioskId: input.kioskId,
+              operatorId: ctx.session.user.id,
+              data: { wasteLogId: log.id, costLoss, reason: input.reason },
+            },
+          });
+        }
+
+        return log;
       });
     }),
 

@@ -23,8 +23,6 @@ import {
   ShieldCheck,
   Calculator,
   Printer,
-  FileSpreadsheet,
-  TrendingUp,
   Receipt,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -366,13 +364,15 @@ export default function MyCashPage() {
                 <div className="bg-slate-50 p-2.5 rounded-lg border">
                   <span className="text-[11px] text-muted-foreground block">Gross Sales</span>
                   <span className="text-base font-bold text-slate-900 font-mono">
-                    {formatRupee(zReportQuery.data.financials.grossSales)}
+                    {zReportQuery.data.financials.grossSales !== null
+                      ? formatRupee(zReportQuery.data.financials.grossSales)
+                      : "🔒 Blind Audit"}
                   </span>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border">
-                  <span className="text-[11px] text-muted-foreground block">Net Revenue</span>
+                  <span className="text-[11px] text-muted-foreground block">Total Orders</span>
                   <span className="text-base font-bold text-emerald-600 font-mono">
-                    {formatRupee(zReportQuery.data.financials.netRevenue)}
+                    {zReportQuery.data.metrics.totalBills} bills
                   </span>
                 </div>
               </div>
@@ -382,11 +382,19 @@ export default function MyCashPage() {
                 <span className="font-bold text-slate-700 block">Payment Methods</span>
                 <div className="flex justify-between text-[11px] text-slate-600">
                   <span>Cash ({zReportQuery.data.payments.cash.count} bills):</span>
-                  <span className="font-mono font-semibold">{formatRupee(zReportQuery.data.payments.cash.amount)}</span>
+                  <span className="font-mono font-semibold">
+                    {zReportQuery.data.payments.cash.amount !== null
+                      ? formatRupee(zReportQuery.data.payments.cash.amount)
+                      : "🔒 Owner Audit"}
+                  </span>
                 </div>
                 <div className="flex justify-between text-[11px] text-slate-600">
                   <span>UPI QR ({zReportQuery.data.payments.upi.count} bills):</span>
-                  <span className="font-mono font-semibold">{formatRupee(zReportQuery.data.payments.upi.amount)}</span>
+                  <span className="font-mono font-semibold">
+                    {zReportQuery.data.payments.upi.amount !== null
+                      ? formatRupee(zReportQuery.data.payments.upi.amount)
+                      : "🔒 Owner Audit"}
+                  </span>
                 </div>
               </div>
 
@@ -395,7 +403,11 @@ export default function MyCashPage() {
                 <span className="font-bold text-amber-950 block">Cash Drawer Audit</span>
                 <div className="flex justify-between text-[11px]">
                   <span>Cash Sales:</span>
-                  <span className="font-mono font-semibold">{formatRupee(zReportQuery.data.drawerReconciliation.cashRevenue)}</span>
+                  <span className="font-mono font-semibold">
+                    {zReportQuery.data.drawerReconciliation.cashRevenue !== null
+                      ? formatRupee(zReportQuery.data.drawerReconciliation.cashRevenue)
+                      : "🔒 Concealed (Blind Drop)"}
+                  </span>
                 </div>
                 <div className="flex justify-between text-[11px]">
                   <span>Petty Cash Expenses:</span>
@@ -403,7 +415,11 @@ export default function MyCashPage() {
                 </div>
                 <div className="flex justify-between text-[11px] font-bold border-t pt-1">
                   <span>Expected in Drawer:</span>
-                  <span className="font-mono">{formatRupee(zReportQuery.data.drawerReconciliation.expectedCashInDrawer)}</span>
+                  <span className="font-mono">
+                    {zReportQuery.data.drawerReconciliation.expectedCashInDrawer !== null
+                      ? formatRupee(zReportQuery.data.drawerReconciliation.expectedCashInDrawer)
+                      : "🔒 Pending Owner Audit"}
+                  </span>
                 </div>
                 <div className="flex justify-between text-[11px] font-bold">
                   <span>Actual Count Dropped:</span>

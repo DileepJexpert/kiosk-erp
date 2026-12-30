@@ -13,9 +13,7 @@ import {
   Bell,
   BellOff,
   Flame,
-  Volume2,
   Coffee,
-  AlertTriangle,
   RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -349,10 +347,23 @@ export default function KitchenDisplayPage() {
                   {/* Action Buttons */}
                   <div className="bg-slate-950/60 p-3 border-t border-slate-800/80 flex gap-2">
                     {order.orderStatus === "PREPARING" ? (
-                      <Button
-                        className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-10 gap-1.5 shadow-md"
-                        onClick={() =>
-                          updateStatus.mutate({
+                      <>
+                        {!order.cookingStartedAt && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 h-10 text-xs gap-1 font-bold"
+                            onClick={() => startCooking.mutate({ billId: order.id })}
+                            disabled={startCooking.isPending}
+                          >
+                            <Flame className="h-3.5 w-3.5" />
+                            Start
+                          </Button>
+                        )}
+                        <Button
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-10 gap-1.5 shadow-md"
+                          onClick={() =>
+                            updateStatus.mutate({
                             billId: order.id,
                             orderStatus: "READY",
                           })
@@ -362,6 +373,7 @@ export default function KitchenDisplayPage() {
                         <CheckCircle2 className="h-4 w-4" />
                         Food Ready (Call Token)
                       </Button>
+                      </>
                     ) : (
                       <>
                         <Button

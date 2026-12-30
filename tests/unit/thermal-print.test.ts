@@ -125,4 +125,43 @@ describe("Thermal 58mm/80mm ESC/POS Formatter", () => {
     expect(text).toContain("BALANCED");
     expect(text).toContain("Cashier Signature:");
   });
+
+  it("should render blind audit placeholders when expected cash is redacted for operators", () => {
+    const blindReport = {
+      reportNumber: "ZR-KIOSK-002",
+      generatedAt: new Date("2026-11-04T22:00:00"),
+      isBlindRedacted: true,
+      kiosk: {
+        name: "Metro Station Chai",
+        operatorName: "Ravi",
+      },
+      financials: {
+        grossSales: null,
+        totalDiscounts: 0,
+        netRevenue: null,
+        totalGst: null,
+        aov: null,
+      },
+      payments: {
+        cash: { count: 12, amount: null },
+        upi: { count: 8, amount: null },
+      },
+      drawerReconciliation: {
+        cashRevenue: null,
+        totalPettyCashExpenses: 150,
+        expectedCashInDrawer: null,
+        actualCashCollected: 2400,
+        shortage: null,
+      },
+      metrics: {
+        totalBills: 20,
+      },
+    };
+
+    const text = generateZReportPrintText(blindReport, 42);
+
+    expect(text).toContain("[BLIND AUDIT]");
+    expect(text).toContain("PENDING OWNER AUDIT");
+    expect(text).toContain("₹2400.00");
+  });
 });

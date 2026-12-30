@@ -1,45 +1,68 @@
-export interface DynamicRuleInput {
-  name: string;
-  adjustmentType: "PERCENTAGE" | "FIXED_AMOUNT";
-  adjustmentValue: number;
-  startTime: string; // "HH:MM"
-  endTime: string;   // "HH:MM"
-  daysOfWeek: number[]; // 0=Sun, 1=Mon, ..., 6=Sat
-  isActive: boolean;
-}
+import { PrismaClient } from "@prisma/client";
+import {
+  DynamicRuleInput,
+  isRuleActiveAtTime,
+  calculateAdjustedPrice,
+  applyDynamicDiscountPercent,
+} from "@/lib/pricing";
 
-export function isRuleActiveAtTime(rule: DynamicRuleInput, date: Date = new Date()): boolean {
+export type { DynamicRuleInput };
+export { isRuleActiveAtTime, calculateAdjustedPrice, applyDynamicDiscountPercent };
+
+/**
+ * Checks whether a Prisma DynamicPricingRule record is active at a given date/time.
+ * Uses DB convention: discountPercent > 0 = % discount, discountPercent < 0 = % surge.
+ */
+export function isDbRuleActiveAtTime(
+  rule: {
+    isActive: boolean;
+    startTime?: string | null;
+    endTime?: string | null;
+    daysOfWeek?: string | null;
+  },
+  date: Date = new Date()
+): boolean {
   if (!rule.isActive) return false;
 
-  const dayOfWeek = date.getDay();
-  if (rule.daysOfWeek && rule.daysOfWeek.length > 0 && !rule.daysOfWeek.includes(dayOfWeek)) {
-    return false;
-  }
+  const daysOfWeek = rule.daysOfWeek
+    ? rule.daysOfWeek
+        .split(",")
+        .map((d) => parseInt(d.trim(), 10))
+        .filter((d) => !Number.isNaN(d))
+    : [];
 
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const currentTime = `${hours}:${minutes}`;
-
-  if (rule.startTime <= rule.endTime) {
-    // Normal same-day window e.g. 14:00 to 18:00
-    return currentTime >= rule.startTime && currentTime <= rule.endTime;
-  } else {
-    // Overnight window e.g. 22:00 to 02:00
-    return currentTime >= rule.startTime || currentTime <= rule.endTime;
-  }
+  return isRuleActiveAtTime(
+    {
+      name: "",
+      adjustmentType: "PERCENTAGE",
+      adjustmentValue: 0,
+      startTime: rule.startTime || "00:00",
+      endTime: rule.endTime || "23:59",
+      daysOfWeek,
+      isActive: rule.isActive,
+    },
+    date
+  );
 }
 
-export function calculateAdjustedPrice(
-  basePrice: number,
-  adjustmentType: "PERCENTAGE" | "FIXED_AMOUNT",
-  adjustmentValue: number
-): number {
-  if (adjustmentType === "PERCENTAGE") {
-    // e.g. -20 for 20% discount, +10 for 10% surge
-    const factor = 1 + adjustmentValue / 100;
-    return Math.max(0, Math.round(basePrice * factor * 100) / 100);
-  } else {
-    // Fixed rupee adjustment e.g. -5 for Rs 5 off, +10 for Rs 10 surge
-    return Math.max(0, basePrice + adjustmentValue);
-  }
+/**
+ * Fetches currently active DynamicPricingRule rows for a kiosk (kiosk-specific first, then global).
+ */
+export async function getActiveRulesForKiosk(
+  db: PrismaClient,
+  kioskId?: string,
+  now: Date = new Date()
+) {
+  const allActive = await db.dynamicPricingRule.findMany({
+    where: {
+      isActive: true,
+      OR: [
+        { kioskId: null },
+        ...(kioskId ? [{ kioskId }] : []),
+      ],
+    },
+    orderBy: [{ kioskId: "desc" }, { createdAt: "desc" }],
+  });
+
+  return allActive.filter((rule) => isDbRuleActiveAtTime(rule, now));
 }

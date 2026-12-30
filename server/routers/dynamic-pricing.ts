@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createTRPCRouter, ownerProcedure, publicProcedure } from "../trpc";
+import { getActiveRulesForKiosk } from "../services/dynamic-pricing.service";
 
 export const dynamicPricingRouter = createTRPCRouter({
   listRules: ownerProcedure
@@ -52,33 +53,6 @@ export const dynamicPricingRouter = createTRPCRouter({
   getActiveRules: publicProcedure
     .input(z.object({ kioskId: z.string().optional() }).optional())
     .query(async ({ ctx, input }) => {
-      const now = new Date();
-      const currentDay = String(now.getDay()); // 0-6
-      const currentHour = now.getHours();
-      const currentMin = now.getMinutes();
-      const currentTimeStr = `${String(currentHour).padStart(2, "0")}:${String(currentMin).padStart(2, "0")}`;
-
-      const allActive = await ctx.db.dynamicPricingRule.findMany({
-        where: {
-          isActive: true,
-          OR: [
-            { kioskId: null },
-            ...(input?.kioskId ? [{ kioskId: input.kioskId }] : []),
-          ],
-        },
-      });
-
-      // Filter in-memory for time window and day of week
-      return allActive.filter((rule) => {
-        if (rule.daysOfWeek && !rule.daysOfWeek.split(",").includes(currentDay)) {
-          return false;
-        }
-        if (rule.startTime && rule.endTime) {
-          if (currentTimeStr < rule.startTime || currentTimeStr > rule.endTime) {
-            return false;
-          }
-        }
-        return true;
-      });
+      return getActiveRulesForKiosk(ctx.db, input?.kioskId);
     }),
 });

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, operatorProcedure, protectedProcedure, publicProcedure } from "../trpc";
 import { createBill, getDaySummary, generateZReport } from "../services/billing.service";
+import { creditCustomerLoyalty } from "../services/loyalty.service";
 
 export const billingRouter = createTRPCRouter({
   create: operatorProcedure
@@ -44,7 +45,7 @@ export const billingRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return createBill(
+      const bill = await createBill(
         input.kioskId,
         ctx.session.user.id,
         input.date,
@@ -68,6 +69,24 @@ export const billingRouter = createTRPCRouter({
           customerId: input.customerId,
         }
       );
+
+      let loyaltyInfo = null;
+      if (input.customerPhone && /^\d{10}$/.test(input.customerPhone)) {
+        try {
+          loyaltyInfo = await creditCustomerLoyalty(ctx.db, {
+            phone: input.customerPhone,
+            name: input.customerName,
+            billAmount: bill.total,
+          });
+        } catch (e) {
+          console.error("Failed to credit POS loyalty", e);
+        }
+      }
+
+      return {
+        ...bill,
+        loyaltyInfo,
+      };
     }),
 
   createPublicOrder: publicProcedure
@@ -106,10 +125,13 @@ export const billingRouter = createTRPCRouter({
         operatorId = defaultUser.id;
       }
 
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
       const bill = await createBill(
         input.kioskId,
         operatorId,
-        new Date(),
+        today,
         input.items,
         input.paymentMode,
         input.customerName || "Counter Guest",
@@ -117,56 +139,19 @@ export const billingRouter = createTRPCRouter({
         "Counter Self-Order QR",
         {
           orderChannel: "OTHER",
+          enforceCatalogPrice: true,
         }
       );
 
       // Auto-credit loyalty stamp if customer entered phone number
       let loyaltyInfo = null;
-      if (input.customerPhone) {
+      if (input.customerPhone && /^\d{10}$/.test(input.customerPhone)) {
         try {
-          let customer = await ctx.db.customer.findUnique({
-            where: { phone: input.customerPhone },
+          loyaltyInfo = await creditCustomerLoyalty(ctx.db, {
+            phone: input.customerPhone,
+            name: input.customerName || "Valued Customer",
+            billAmount: bill.total,
           });
-          if (!customer) {
-            customer = await ctx.db.customer.create({
-              data: {
-                phone: input.customerPhone,
-                name: input.customerName || "Valued Customer",
-                totalVisits: 1,
-                stampsCount: 1,
-                freeChaisAvailable: 0,
-                totalSpend: bill.total,
-                lastVisitAt: new Date(),
-              },
-            });
-            loyaltyInfo = {
-              stampsCount: 1,
-              targetStamps: 5,
-              freeChaisAvailable: 0,
-              earnedReward: false,
-            };
-          } else {
-            const nextStamps = customer.stampsCount + 1;
-            const rewardEarned = nextStamps >= 5;
-            const newStamps = rewardEarned ? nextStamps % 5 : nextStamps;
-            const extraReward = rewardEarned ? 1 : 0;
-            customer = await ctx.db.customer.update({
-              where: { id: customer.id },
-              data: {
-                totalVisits: customer.totalVisits + 1,
-                totalSpend: customer.totalSpend + bill.total,
-                stampsCount: newStamps,
-                freeChaisAvailable: customer.freeChaisAvailable + extraReward,
-                lastVisitAt: new Date(),
-              },
-            });
-            loyaltyInfo = {
-              stampsCount: newStamps,
-              targetStamps: 5,
-              freeChaisAvailable: customer.freeChaisAvailable,
-              earnedReward: rewardEarned,
-            };
-          }
         } catch (e) {
           console.error("Failed to auto-credit loyalty stamp", e);
         }
@@ -333,7 +318,10 @@ export const billingRouter = createTRPCRouter({
   // ── Shift Closing Z-Report ──
   getZReport: operatorProcedure
     .input(z.object({ kioskId: z.string(), date: z.date() }))
-    .query(async ({ input }) => {
-      return generateZReport(input.kioskId, input.date);
+    .query(async ({ ctx, input }) => {
+      const role = (ctx.session.user as any).role;
+      return generateZReport(input.kioskId, input.date, {
+        hideExpectedCash: role === "OPERATOR",
+      });
     }),
 });

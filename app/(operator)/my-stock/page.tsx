@@ -9,7 +9,6 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +36,6 @@ import {
   X,
   Trash2,
   ArrowRightLeft,
-  CheckCircle2,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -95,7 +93,7 @@ export default function MyStockPage() {
     { enabled: !!kioskId }
   );
 
-  const otherKiosks = trpc.kiosk.list.useQuery();
+  const otherKiosks = trpc.kiosk.listPublic.useQuery();
   const transfers = trpc.stockTransfer.listKioskTransfers.useQuery(
     { kioskId: kioskId! },
     { enabled: !!kioskId }
@@ -287,8 +285,12 @@ export default function MyStockPage() {
   };
 
   const handleLogWasteSubmit = () => {
-    if (!kioskId || !wasteItemId || !wasteQty) {
-      toast.error("Please select an item and enter the wasted quantity");
+    if (!kioskId || !wasteItemId || !wasteQty || parseFloat(wasteQty) <= 0) {
+      toast.error("Please select an item and enter a valid wasted quantity");
+      return;
+    }
+    if (!wastePhotoUrl) {
+      toast.error("Please snap a photo proof before submitting waste audit");
       return;
     }
     logWasteMutation.mutate({
@@ -296,7 +298,7 @@ export default function MyStockPage() {
       itemId: wasteItemId,
       quantity: parseFloat(wasteQty),
       reason: wasteReason,
-      photoUrl: wastePhotoUrl || undefined,
+      photoUrl: wastePhotoUrl,
       notes: wasteNotes || undefined,
     });
   };
@@ -1046,6 +1048,29 @@ export default function MyStockPage() {
                 </Button>
               </div>
             </div>
+
+            {/* Recent Kiosk Transfers History */}
+            {(transfers.data?.incoming?.length || transfers.data?.outgoing?.length) ? (
+              <div className="space-y-1.5 pt-3 border-t max-h-36 overflow-y-auto">
+                <h4 className="font-bold text-[11px] uppercase text-slate-600">Recent Transfers</h4>
+                {transfers.data.incoming.slice(0, 3).map((t: any) => (
+                  <div key={t.id} className="flex justify-between items-center text-[11px] bg-slate-50 px-2 py-1 rounded border">
+                    <span>
+                      <strong className="font-mono">{t.transferCode}</strong> · From {t.sourceKiosk?.name} ({t.quantity} {t.item?.name})
+                    </span>
+                    <Badge variant="outline" className="text-[9px] py-0">{t.status}</Badge>
+                  </div>
+                ))}
+                {transfers.data.outgoing.slice(0, 3).map((t: any) => (
+                  <div key={t.id} className="flex justify-between items-center text-[11px] bg-amber-50 px-2 py-1 rounded border border-amber-200">
+                    <span>
+                      <strong className="font-mono">{t.transferCode}</strong> · To {t.targetKiosk?.name} ({t.quantity} {t.item?.name})
+                    </span>
+                    <Badge variant="outline" className="text-[9px] py-0">{t.status}</Badge>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
 
           <DialogFooter>

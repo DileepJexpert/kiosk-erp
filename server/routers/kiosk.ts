@@ -7,6 +7,10 @@ import {
   operatorProcedure,
   publicProcedure,
 } from "../trpc";
+import {
+  getActiveRulesForKiosk,
+  applyDynamicDiscountPercent,
+} from "../services/dynamic-pricing.service";
 
 export const kioskRouter = createTRPCRouter({
   getPublicMenu: publicProcedure
@@ -43,10 +47,20 @@ export const kioskRouter = createTRPCRouter({
       });
       const availMap = new Map(availabilities.map((a) => [a.itemId, a.isAvailable]));
 
+      // Check active dynamic pricing rule for this kiosk
+      const activeRules = await getActiveRulesForKiosk(ctx.db, input.kioskId);
+      const activeRule = activeRules[0] || null;
+
       const items = rawItems.map((it) => {
         const isAvailable = availMap.has(it.id) ? availMap.get(it.id)! : true;
+        const effectiveSellPrice = activeRule
+          ? applyDynamicDiscountPercent(it.sellPrice, activeRule.discountPercent)
+          : it.sellPrice;
+
         return {
           ...it,
+          baseSellPrice: it.sellPrice,
+          sellPrice: effectiveSellPrice,
           isAvailable,
           is86ed: !isAvailable,
         };
@@ -57,6 +71,7 @@ export const kioskRouter = createTRPCRouter({
         name: kiosk.name,
         location: kiosk.location,
         upiId: kiosk.upiId || "kiosk.business@upi",
+        activeRule,
         items,
       };
     }),
@@ -98,6 +113,19 @@ export const kioskRouter = createTRPCRouter({
         where: { kioskId: input.kioskId },
       });
     }),
+
+  listPublic: publicProcedure.query(async ({ ctx }) => {
+    return ctx.db.kiosk.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        location: true,
+      },
+      orderBy: { name: "asc" },
+    });
+  }),
 
   list: managerProcedure.query(async ({ ctx }) => {
     return ctx.db.kiosk.findMany({
